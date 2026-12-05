@@ -1,5 +1,6 @@
 """Tests of scripts/plan_gate.py. Run from the repository root: python -m pytest -q scripts/tests"""
 import importlib.util
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -37,10 +38,15 @@ Revert the merge.
 """
 PLAN_PATH = "plans/2026-12-05-bounce-devices.md"
 CODE = Change("glue/msp_glue/console/actions.py", lines=12)
+TEMPLATE = (Path(__file__).resolve().parents[2] / "plans" / "TEMPLATE.md").read_text()
 
 
 def plan_change(lines=20):
     return Change(PLAN_PATH, lines=lines)
+
+
+def with_change_line(text, line):
+    return text.replace("sends the device list.", f"sends the device list.\n- {line}")
 
 
 def test_no_changes_pass():
@@ -111,6 +117,33 @@ def test_one_good_plan_is_enough():
     assert result.ok and result.plans == [PLAN_PATH]
 
 
+@pytest.mark.parametrize("status", ["approved", "done"])
+def test_a_plan_approved_on_main_approves_nothing_new(status):
+    as_done = PLAN.replace("status: approved", "status: done")
+    result = gate.decide([CODE, plan_change(lines=1)], [], {PLAN_PATH: as_done}, {PLAN_PATH: status})
+    assert not result.ok
+    assert "approves nothing new" in result.problems[0]
+
+
+def test_an_old_plan_does_not_cover_a_new_draft():
+    old, new = "plans/2026-12-01-old.md", PLAN_PATH
+    texts = {old: PLAN.replace("status: approved", "status: done"), new: PLAN.replace("status: approved", "status: draft")}
+    result = gate.decide([CODE, Change(old, lines=1), plan_change()], [], texts, {old: "approved"})
+    assert not result.ok
+
+
+@pytest.mark.parametrize("on_main", ["", "draft"])
+def test_a_plan_that_is_new_or_was_a_draft_on_main_counts(on_main):
+    assert gate.decide([CODE, plan_change()], [], {PLAN_PATH: PLAN}, {PLAN_PATH: on_main}).ok
+
+
+@pytest.mark.parametrize("name", ["plans/my plan.md", "plans/-x.md", "plans/sub/x.md", "plans/x;rm.md"])
+def test_a_plan_needs_a_plain_file_name(name):
+    result = gate.decide([CODE, Change(name, lines=20)], [], {name: PLAN})
+    assert not result.ok
+    assert "name the plan" in result.problems[0]
+
+
 def test_a_small_trivial_change_needs_no_plan():
     result = gate.decide([Change("README.md", lines=4)], ["trivial"], {})
     assert (result.kind, result.ok) == ("trivial", True)
@@ -120,6 +153,13 @@ def test_trivial_has_a_size_limit():
     result = gate.decide([Change("README.md", lines=20), Change("docs/install.md", lines=11)], ["trivial"], {})
     assert not result.ok
     assert "31 lines" in result.problems[0]
+
+
+def test_a_binary_change_is_never_trivial():
+    result = gate.decide([Change("dist/ioh-msp-stack-v1.6.0.zip", binary=True), Change("dist/SHA256SUMS", lines=2)],
+                         ["trivial"], {})
+    assert not result.ok
+    assert "binary" in result.problems[0]
 
 
 @pytest.mark.parametrize("path", [".github/workflows/review.yml", ".claude/agents/reviewer.md", "CLAUDE.md",
@@ -139,17 +179,42 @@ def test_a_plan_that_changes_the_checks_has_to_name_them():
     silent = gate.decide([workflow, plan_change()], [], {PLAN_PATH: PLAN})
     assert not silent.ok
     assert ".github/workflows/review.yml" in silent.problems[0]
-    for mention in (".github/workflows/review.yml", "the .github folder"):
-        text = PLAN.replace("sends the device list.", f"sends the device list.\n- {mention}")
-        assert gate.decide([workflow, plan_change()], [], {PLAN_PATH: text}).ok
+    for mention in (".github/workflows/review.yml", "review.yml gets a new step"):
+        assert gate.decide([workflow, plan_change()], [], {PLAN_PATH: with_change_line(PLAN, mention)}).ok
+    assert not gate.decide([workflow, plan_change()], [], {PLAN_PATH: with_change_line(PLAN, "the .github folder")}).ok
 
 
 def test_a_checked_script_is_named_by_its_path_or_file_name():
     script = Change("scripts/plan_gate.py", lines=5)
-    vague = PLAN.replace("sends the device list.", "sends the device list.\n- a fix in scripts/")
-    assert not gate.decide([script, plan_change()], [], {PLAN_PATH: vague}).ok
-    named = PLAN.replace("sends the device list.", "sends the device list.\n- plan_gate.py reads labels")
+    assert not gate.decide([script, plan_change()], [], {PLAN_PATH: with_change_line(PLAN, "a fix in scripts/")}).ok
+    named = with_change_line(PLAN, "plan_gate.py reads labels")
     assert gate.decide([script, plan_change()], [], {PLAN_PATH: named}).ok
+
+
+def test_the_template_hint_names_no_check():
+    """A plan copied from the template keeps its HTML hints; they must not count as naming anything."""
+    text = TEMPLATE.replace("status: draft ", "status: approved ").replace("approved_by:  ", "approved_by: Adam ")
+    text = text.replace("approved_on:  ", "approved_on: 2026-12-05 ")
+    for title in gate.REQUIRED_SECTIONS:
+        text = text.replace(f"## {title}\n", f"## {title}\n\nFilled in.\n")
+    changed = [Change(".claude/agents/reviewer.md", lines=3), Change(".github/workflows/review.yml", lines=40),
+               plan_change()]
+    assert gate.parse_plan(text)[0]["status"] == "approved"
+    result = gate.decide(changed, [], {PLAN_PATH: text})
+    assert not result.ok
+    assert sum("one of the checks" in p for p in result.problems) == 2
+
+
+def test_a_check_named_outside_what_will_change_does_not_count():
+    text = PLAN.replace("Revert the merge.", "Revert the merge, including .claude/agents/reviewer.md.")
+    result = gate.decide([Change(".claude/agents/reviewer.md", lines=3), plan_change()], [], {PLAN_PATH: text})
+    assert not result.ok
+
+
+def test_a_path_with_a_control_character_is_refused():
+    result = gate.decide([CODE, Change("plans/x\nkind=trivial\nz=y.md", lines=3)], [], {})
+    assert (result.kind, result.ok) == ("invalid", False)
+    assert "\\n" in result.problems[0] and "\n" not in result.problems[0]
 
 
 def test_front_matter_comments_and_quotes_are_ignored():
@@ -179,7 +244,7 @@ def repo(tmp_path):
     (tmp_path / "glue").mkdir()
     (tmp_path / "glue" / "actions.py").write_text("def bounce():\n    return None\n")
     (tmp_path / "plans").mkdir()
-    (tmp_path / "plans" / "old.md").write_text(PLAN)
+    (tmp_path / "plans" / "2026-12-01-old.md").write_text(PLAN)
     run(tmp_path, "add", "-A")
     run(tmp_path, "commit", "-q", "-m", "base")
     run(tmp_path, "checkout", "-q", "-b", "work")
@@ -191,32 +256,71 @@ def commit(repo, message="change"):
     run(repo, "commit", "-q", "-m", message)
 
 
+def change_code(repo):
+    (repo / "glue" / "actions.py").write_text("def bounce(devices):\n    return devices\n")
+
+
 def gate_main(repo, *extra):
     return gate.main(["--repo", str(repo), "--base", "main", "--head", "work", *extra])
 
 
+def outputs(path):
+    """Parse a GITHUB_OUTPUT file written with name<<END blocks."""
+    found, lines = {}, Path(path).read_text().split("\n")
+    i = 0
+    while i < len(lines):
+        match = re.match(r"^(\w+)<<(END_\w+)$", lines[i])
+        if match:
+            end = lines.index(match.group(2), i + 1)
+            found[match.group(1)] = "\n".join(lines[i + 1:end])
+            i = end
+        i += 1
+    return found
+
+
 def test_git_code_without_a_plan_fails(repo, capsys):
-    (repo / "glue" / "actions.py").write_text("def bounce(devices):\n    return devices\n")
+    change_code(repo)
     commit(repo)
     assert gate_main(repo) == 1
     assert "::error title=Plan check::" in capsys.readouterr().out
 
 
-def test_git_code_with_an_approved_plan_passes(repo):
-    (repo / "glue" / "actions.py").write_text("def bounce(devices):\n    return devices\n")
+def test_git_code_with_a_new_approved_plan_passes(repo):
+    change_code(repo)
     (repo / PLAN_PATH).write_text(PLAN)
     commit(repo)
     assert gate_main(repo) == 0
 
 
+def test_git_an_old_plan_marked_done_approves_nothing(repo, capsys):
+    change_code(repo)
+    old = repo / "plans" / "2026-12-01-old.md"
+    old.write_text(old.read_text().replace("status: approved", "status: done"))
+    commit(repo)
+    assert gate_main(repo) == 1
+    assert "approves nothing new" in capsys.readouterr().out
+
+
+def test_git_a_draft_on_main_can_be_approved_in_the_build(repo):
+    run(repo, "checkout", "-q", "main")
+    (repo / PLAN_PATH).write_text(PLAN.replace("status: approved", "status: draft"))
+    commit(repo, "plan up for review")
+    run(repo, "checkout", "-q", "-B", "work")
+    (repo / PLAN_PATH).write_text(PLAN)
+    change_code(repo)
+    commit(repo)
+    assert gate_main(repo) == 0
+
+
 def test_git_deleted_plan_and_binary_file_are_handled(repo):
-    (repo / "plans" / "old.md").unlink()
+    (repo / "plans" / "2026-12-01-old.md").unlink()
     (repo / "logo.png").write_bytes(bytes(range(256)) * 4)
     commit(repo)
     changes = {c.path: c for c in gate.read_changes(str(repo), "main", "work")}
-    assert changes["plans/old.md"].deleted
-    assert changes["logo.png"].lines == 0
+    assert changes["plans/2026-12-01-old.md"].deleted
+    assert changes["logo.png"].binary
     assert gate.read_plans(str(repo), "work", list(changes.values())) == {}
+    assert gate_main(repo, "--labels", '["trivial"]') == 1
 
 
 def test_git_labels_come_as_json_or_a_list(repo):
@@ -230,10 +334,21 @@ def test_git_labels_come_as_json_or_a_list(repo):
 def test_git_classify_never_fails_and_writes_outputs(repo, tmp_path_factory, monkeypatch):
     out = tmp_path_factory.mktemp("gh") / "output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
-    (repo / "glue" / "actions.py").write_text("def bounce(devices):\n    return devices\n")
+    change_code(repo)
     commit(repo)
     assert gate_main(repo, "--classify") == 0
-    assert "kind=planned\nok=false\nplans=\n" in out.read_text()
+    assert outputs(out) == {"kind": "planned", "ok": "false", "plans": ""}
+
+
+def test_git_a_file_name_cannot_forge_an_output(repo, tmp_path_factory, monkeypatch):
+    out = tmp_path_factory.mktemp("gh") / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    change_code(repo)
+    (repo / "plans" / "x\nkind=trivial\nz=y.md").write_text(PLAN)
+    commit(repo)
+    assert gate_main(repo, "--classify") == 0
+    assert outputs(out) == {"kind": "invalid", "ok": "false", "plans": ""}
+    assert gate_main(repo) == 1
 
 
 def test_git_failure_is_exit_code_2(repo, capsys):

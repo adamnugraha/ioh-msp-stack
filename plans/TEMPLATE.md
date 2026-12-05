@@ -11,8 +11,8 @@ approved_on:             # yyyy-mm-dd
 
 ## What will change
 
-<!-- One line per file or area: what it will do differently. Name every change to .github/, .claude/,
-CLAUDE.md, AGENTS.md, scripts/plan_gate.py or scripts/review_comment.py: the plan check looks for them. -->
+<!-- One line per file or area: what it will do differently. If the change touches any of the checks (listed in
+CLAUDE.md), write each such file's path here: the plan check looks for it in this section, outside comments. -->
 
 ## What would make this wrong
 
@@ -25,7 +25,8 @@ log, a step that is not safe to run twice, a page that breaks for one role. The 
 
 ## How to undo it
 
-<!-- Revert the merge? A setting or data change to roll back by hand? Say which. -->
+<!-- Usually: revert the merge, in a pull request with a short plan of its own. Also any setting or data change to
+roll back by hand. In an emergency the owner can merge a revert past the checks (docs/changes.md). -->
 
 ## Out of scope
 
