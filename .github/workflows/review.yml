@@ -1,18 +1,23 @@
 # Review: on every pull request, the unit tests; then a review by Claude, which never saw the work.
 #
-# The reviewer gets three things: the approved plan in plans/, the change, and the test results. It follows
-# .claude/agents/reviewer.md, which the Claude action always takes from main, never from the pull request, so a
-# change cannot soften its own review. It may only read: no edits, no pushes, no comments. Its result comes back
-# as structured output; this workflow posts it as one comment per round and fails on a critical or high finding.
-# The two helper scripts come from main too, once main has them.
+# Three jobs, so that nothing from the pull request runs where the review is decided:
+#   unit tests        runs the pull request's code and tests, and hands the last lines of their output on.
+#   review by Claude  reads the plan, the change and that output. Nothing from the pull request runs in this job,
+#                     its token can only read, and Claude may only Read, Grep and Glob. .claude/agents/reviewer.md
+#                     and CLAUDE.md come from main (the Claude action restores them), so a change cannot soften
+#                     its own review.
+#   review result     takes main's scripts/review_comment.py, posts one comment per round, and fails on a
+#                     critical or high finding.
+# Every pull request that changes anything outside plans/ is reviewed, labelled trivial or not, so a label cannot
+# switch the review off. Draft pull requests and pull requests from forks are not reviewed: GitHub gives forks no
+# secrets.
 #
 # The review needs one repository secret (Settings > Secrets and variables > Actions):
 #   CLAUDE_CODE_OAUTH_TOKEN  your Claude subscription; make the token once with "claude setup-token"
 #   ANTHROPIC_API_KEY        a Claude Console key, paid per use
 # Without one, the tests still run and the run's summary says why no review ran. The repository variable
 # REVIEW_MODEL (for example claude-sonnet-5-5) picks the model; without it, Claude Code's default is used.
-# Plan-only, trivial and draft pull requests get no review, and nor do pull requests from forks: GitHub gives them
-# no secrets. Actions are pinned to full commit hashes, as in images.yml.
+# Actions are pinned to full commit hashes, as in images.yml.
 
 name: Review
 
@@ -32,6 +37,8 @@ jobs:
     name: unit tests
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      log: ${{ steps.log.outputs.log }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,24 +51,37 @@ jobs:
           /tmp/venv/bin/pip install -q -c glue/constraints.txt "./glue[test]"
 
       - name: Glue unit tests
-        run: cd glue && /tmp/venv/bin/python -m pytest -q
+        run: cd glue && /tmp/venv/bin/python -m pytest -q 2>&1 | tee /tmp/tests.txt
 
       - name: Tests of the check scripts
-        run: /tmp/venv/bin/python -m pytest -q scripts/tests
+        if: ${{ !cancelled() }}
+        run: /tmp/venv/bin/python -m pytest -q scripts/tests 2>&1 | tee -a /tmp/tests.txt
+
+      - name: Last lines of the output, for the reviewer
+        id: log
+        if: ${{ !cancelled() }}
+        run: |
+          end="END_$(openssl rand -hex 16)"
+          { echo "log<<${end}"; tail -n 150 /tmp/tests.txt 2>/dev/null || true; echo "${end}"; } >> "$GITHUB_OUTPUT"
 
   review:
     name: review by Claude
+    needs: tests
     if: >-
+      !cancelled() &&
       github.event.pull_request.draft == false &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
-      pull-requests: write
+      pull-requests: read
+    outputs:
+      ran: ${{ steps.go.outputs.review }}
+      result: ${{ steps.review.outputs.structured_output }}
+      plans: ${{ steps.kind.outputs.plans }}
     env:
       HAVE_CLAUDE: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' || secrets.ANTHROPIC_API_KEY != '' }}
-      PR: ${{ github.event.pull_request.number }}
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
@@ -71,37 +91,36 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Main's copy of the helper scripts
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/checks
-          for f in plan_gate.py review_comment.py; do
-            if git cat-file -e "${BASE_SHA}:scripts/${f}" 2>/dev/null; then
-              git show "${BASE_SHA}:scripts/${f}" > "/tmp/checks/${f}"
-            else
-              cp "scripts/${f}" "/tmp/checks/${f}"  # only in the pull request that adds them
-            fi
-          done
-
       - name: What kind of change
         id: kind
         env:
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-        run: python3 /tmp/checks/plan_gate.py --classify --base "$BASE_SHA" --head "$HEAD_SHA" --labels "$PR_LABELS"
+        run: |
+          set -euo pipefail
+          # main's copy of the script, which reads git objects only. Main has none only before the pull request
+          # that adds it is merged; review that one in full.
+          if git cat-file -e "${BASE_SHA}:scripts/plan_gate.py" 2>/dev/null; then
+            git show "${BASE_SHA}:scripts/plan_gate.py" > /tmp/plan_gate.py
+            python3 /tmp/plan_gate.py --classify --base "$BASE_SHA" --head "$HEAD_SHA" --labels "$PR_LABELS"
+          else
+            echo "kind=planned" >> "$GITHUB_OUTPUT"
+            # git quotes odd names on one line, so only plain plan names get through
+            plans=$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}" -- plans/ \
+              | grep -E '^plans/[A-Za-z0-9][A-Za-z0-9._-]*\.md$' | grep -vE '^plans/(README|TEMPLATE)\.md$' \
+              | tr '\n' ' ') || true
+            echo "plans=${plans}" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Review or not
         id: go
         env:
           KIND: ${{ steps.kind.outputs.kind }}
-          PLAN_OK: ${{ steps.kind.outputs.ok }}
         run: |
           why=""
           if [ "$HAVE_CLAUDE" != "true" ]; then
             why="add the secret CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY (Settings > Secrets and variables > Actions)"
-          elif [ "$KIND" != "planned" ]; then
-            why="a ${KIND} change; plan-only, trivial and empty pull requests are not reviewed"
-          elif [ "$PLAN_OK" != "true" ]; then
-            why="no approved plan yet, see Plan check"
+          elif [ "$KIND" = "plan-only" ] || [ "$KIND" = "none" ]; then
+            why="this pull request changes only plans"
           fi
           if [ -n "$why" ]; then
             echo "No review: ${why}." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -110,18 +129,18 @@ jobs:
             echo "review=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Test results for the reviewer
+      - name: The change and the test output, for the reviewer
         if: steps.go.outputs.review == 'true'
+        env:
+          TESTS_RESULT: ${{ needs.tests.result }}
+          TESTS_LOG: ${{ needs.tests.outputs.log }}
         run: |
+          set -euo pipefail
           mkdir -p .review
-          {
-            python3 -m venv /tmp/venv && /tmp/venv/bin/pip install -q -c glue/constraints.txt "./glue[test]" 2>&1
-            echo "== glue unit tests: cd glue && python -m pytest -q"
-            (cd glue && /tmp/venv/bin/python -m pytest -q 2>&1)
-            echo "== check script tests: python -m pytest -q scripts/tests"
-            /tmp/venv/bin/python -m pytest -q scripts/tests 2>&1
-          } > .review/tests.txt || true
-          tail -n 3 .review/tests.txt
+          git diff --no-ext-diff --no-textconv --stat --patch "${BASE_SHA}...${HEAD_SHA}" > .review/change.diff
+          git log --no-ext-diff --format='%h %s%n%n%b' "${BASE_SHA}..${HEAD_SHA}" > .review/commits.txt
+          { echo "The unit tests job ended with: ${TESTS_RESULT}"; echo; printf '%s\n' "$TESTS_LOG"; } > .review/tests.txt
+          wc -l .review/*
 
       - name: Review
         id: review
@@ -134,48 +153,72 @@ jobs:
           prompt: |
             Review pull request #${{ github.event.pull_request.number }} of ${{ github.repository }}. Its head is checked out.
 
-            Follow .claude/agents/reviewer.md exactly. If this pull request is the one that adds that file, it is at
-            .claude-pr/agents/reviewer.md instead.
+            Follow .claude/agents/reviewer.md exactly. If this pull request is the one that adds that file, read
+            .claude-pr/.claude/agents/reviewer.md instead.
 
             You are given only:
-            - the approved plan: ${{ steps.kind.outputs.plans }}
-            - the change: git diff ${{ github.event.pull_request.base.sha }}...HEAD
-            - the unit test results, already run: .review/tests.txt
+            - the plan this pull request adds or changes: ${{ steps.kind.outputs.plans || 'none listed' }}
+            - the pull request's title, for a change with no plan: ${{ toJSON(github.event.pull_request.title) }}
+            - the change: .review/change.diff, and its commits: .review/commits.txt
+            - the unit test output: .review/tests.txt
+            - the repository's files at the pull request's head
 
-            You can read files and run git diff, git log and git show, nothing else. Return the review as the
-            structured output. Do not try to post comments or change files.
-          # permission-mode default: the allow list is strict, and anything outside it is denied (the action's own
-          # default, auto mode, would let a safety review pass other calls, edits included)
+            You can only read files. Return the review as the structured output.
+          # permission-mode default makes the allow list strict: anything outside it is denied. (The action's own
+          # default, auto mode, lets a safety review pass other calls, edits included.)
           claude_args: |
             --max-turns 60
             --permission-mode default
-            --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
+            --allowedTools "Read,Grep,Glob"
             ${{ vars.REVIEW_MODEL != '' && format('--model {0}', vars.REVIEW_MODEL) || '' }}
             --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["PASS","FINDINGS"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"where":{"type":"string"},"severity":{"type":"string","enum":["critical","high","medium","low"]},"problem":{"type":"string"},"fix":{"type":"string"}},"required":["where","severity","problem","fix"]}},"checks":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"criterion":{"type":"string"},"result":{"type":"string","enum":["PASS","FAIL","CANNOT VERIFY"]},"detail":{"type":"string"}},"required":["id","criterion","result","detail"]}}},"required":["verdict","summary","findings","checks"]}'
 
+  result:
+    name: review result
+    needs: review
+    if: ${{ !cancelled() && needs.review.outputs.ran == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      # main, not the pull request: nothing from the pull request runs in the job that can comment
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
       - name: Post the review
         id: comment
-        if: steps.go.outputs.review == 'true' && !cancelled()
         env:
-          REVIEW: ${{ steps.review.outputs.structured_output }}
-          PLANS: ${{ steps.kind.outputs.plans }}
+          REVIEW: ${{ needs.review.outputs.result }}
+          PLANS: ${{ needs.review.outputs.plans }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [ ! -f scripts/review_comment.py ]; then
+            # Only for the pull request that adds the script, before main has it
+            git fetch --no-tags --quiet --depth 1 origin "$HEAD_SHA"
+            git show "${HEAD_SHA}:scripts/review_comment.py" > scripts/review_comment.py
+          fi
           earlier=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" --paginate \
             --jq '.[] | select(.body | contains("<!-- msp-review -->")) | .id' | wc -l)
-          python3 /tmp/checks/review_comment.py --out .review/comment.md --round "$((earlier + 1))" \
+          python3 scripts/review_comment.py --out /tmp/comment.md --round "$((earlier + 1))" \
             --head "$HEAD_SHA" --plans "$PLANS"
-          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file .review/comment.md
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file /tmp/comment.md
 
       - name: Stop on critical or high findings
-        if: steps.go.outputs.review == 'true' && !cancelled() && steps.comment.outputs.blocking != '0'
+        if: ${{ !cancelled() && steps.comment.outputs.blocking != '0' }}
         env:
           BLOCKING: ${{ steps.comment.outputs.blocking }}
         run: |
           if [ -z "$BLOCKING" ]; then
-            echo "::error title=Review::The review did not finish; see this run's log."
+            echo "::error title=Review::The review result could not be posted; see this run's log."
           else
-            echo "::error title=Review::${BLOCKING} critical or high finding(s), or no usable review; see the review comment on the pull request."
+            echo "::error title=Review::${BLOCKING} critical or high finding(s), or no usable review; see the review comment."
           fi
           exit 1

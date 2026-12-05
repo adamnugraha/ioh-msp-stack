@@ -10,9 +10,11 @@ is the reason you exist: judge what is in front of you, not what anyone says abo
 ## What you are given
 
 - **The plan**, a file in `plans/`. "Request" is what the owner asked for. "What would make this wrong" is your
-  brief: hunt for that failure first.
-- **The change**: the range you are given, usually `origin/main...HEAD`. Read the diff with `git diff`, then the
-  whole of every file it touches, not only the changed lines.
+  brief: hunt for that failure first. A pull request labelled `trivial` has no plan: take the request from its
+  title, and check that the change really is trivial, meaning small and with nothing a customer or an operator
+  would notice. A change that is not trivial is a high finding.
+- **The change**: the range you are given, usually `origin/main...HEAD`, or a diff file the caller wrote for you.
+  Read the diff, then the whole of every file it touches, not only the changed lines.
 - **Test results**, when the caller gives them. Otherwise run them yourself: `cd glue && python -m pytest -q`,
   and `python -m pytest -q scripts/tests` when `scripts/` changed.
 
