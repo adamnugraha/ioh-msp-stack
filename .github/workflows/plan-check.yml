@@ -1,0 +1,49 @@
+# Plan check: a pull request that changes the kit needs a plan in plans/ that the owner approved (plans/README.md).
+#
+# Runs from main with pull_request_target, so a pull request cannot edit this workflow or scripts/plan_gate.py to
+# pass. It fetches the pull request's commits and reads them with git: nothing from the pull request runs here,
+# which keeps this safe for pull requests from forks too. A pull request that adds this file is not checked
+# by it; the check starts with the pull requests after the merge.
+#
+# To make it binding: Settings > Branches > add a rule for main > Require status checks > "plan check".
+
+name: Plan check
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plan-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: plan check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # No ref: the base branch, which holds the trusted copy of the script
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the pull request's commits (read only, never run)
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --quiet origin "+refs/pull/${PR}/head:refs/remotes/pull/head" || true
+          git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --quiet origin "$HEAD_SHA"
+
+      - name: Check the plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: python3 scripts/plan_gate.py --base "$BASE_SHA" --head "$HEAD_SHA" --labels "$PR_LABELS"
