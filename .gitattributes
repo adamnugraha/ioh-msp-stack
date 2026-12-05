@@ -1,3 +1,11 @@
 # Release zips are built with "git archive"; the dist folder itself is never inside them.
 dist/ export-ignore
 .gitattributes export-ignore
+# How changes are made: plans, agent rules and the check scripts stay in the repository, not in the kit
+plans/ export-ignore
+.claude/ export-ignore
+CLAUDE.md export-ignore
+AGENTS.md export-ignore
+scripts/plan_gate.py export-ignore
+scripts/review_comment.py export-ignore
+scripts/tests/ export-ignore
