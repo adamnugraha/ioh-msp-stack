@@ -20,8 +20,11 @@ agent, not only Claude.
    Medium and low findings go in the pull request description under "Left for later".
 6. **The owner merges.** Merge only when the owner tells you to in the same conversation.
 
-A trivial change (a typo, a version number, a one-line fix) skips the plan and the review: label the pull
-request `trivial`. The plan check allows that for 30 changed lines or fewer that leave the checks alone.
+Each pull request brings its own plan: a plan that is already approved on `main` approves nothing new. A trivial
+change (a typo, a version number, a one-line fix) needs no plan: label the pull request `trivial`. The plan check
+allows that for 30 changed lines or fewer, no binary files, and none of the checks. It is still reviewed.
+
+If you were asked to review a change, follow `.claude/agents/reviewer.md` instead of the steps above.
 
 **Never edit a check to make it pass.** The checks are `.github/workflows/`, `.claude/`, `CLAUDE.md`,
 `AGENTS.md`, `scripts/plan_gate.py` and `scripts/review_comment.py`. A plan that changes them names them.

@@ -26,8 +26,10 @@ reviewer check on every pull request."
 - `scripts/review_comment.py` (new) and its tests: turns the reviewer's result into one comment per round and
   counts the findings that block.
 - `.github/workflows/plan-check.yml` (new): runs `plan_gate.py` from `main` with `pull_request_target`.
-- `.github/workflows/review.yml` (new): unit tests on every pull request, then the review by Claude through
-  `anthropics/claude-code-action` (pinned to v1.0.295 by commit), when a Claude secret is present.
+- `.github/workflows/review.yml` (new): three jobs. Unit tests on every pull request; a review by Claude through
+  `anthropics/claude-code-action` (pinned to v1.0.295 by commit), when a Claude secret is present, in a job where
+  nothing from the pull request runs and Claude may only read; and a job that posts the result with main's
+  `scripts/review_comment.py`.
 - `.github/pull_request_template.md` (new).
 - `docs/changes.md` (new), and a few lines in `README.md` pointing to it.
 - `.gitattributes`: keep `plans/`, `.claude/`, `CLAUDE.md` and `AGENTS.md` out of the kit's release zips.
@@ -44,8 +46,8 @@ reviewer check on every pull request."
 
 ## How we will check it
 
-- `python -m pytest -q scripts/tests`: every rule of the plan check against real git repositories, and the
-  comment rendering, including a missing or broken review result.
+- `python -m pytest -q scripts/tests`: every rule of the plan check (the ways round it found in review included,
+  several against real git repositories), and the comment rendering, including a missing or broken review result.
 - `cd glue && python -m pytest -q`: still 148 passed.
 - `actionlint` on both new workflows.
 - `plan_gate.py` run on this branch: passes with this plan; fails on a copy of the branch without it.
@@ -56,8 +58,8 @@ reviewer check on every pull request."
 
 ## How to undo it
 
-Revert the merge. Nothing else changes: no setting, image or data. If branch protection was turned on for the
-new checks, turn it off first.
+Revert the merge, in a pull request with a short plan of its own (docs/changes.md, "Undoing a change"). Nothing
+else changes: no setting, image or data. If branch protection was turned on for the new checks, turn it off first.
 
 ## Out of scope
 
