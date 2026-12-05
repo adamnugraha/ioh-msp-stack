@@ -28,8 +28,11 @@ Two kinds of pull request need no approved plan:
 
 - one that only adds or edits plans: a plan up for review, which may be a draft. It gets no review.
 - one labelled `trivial`: 30 changed lines or fewer, no binary files, and none of the checks (`.github/`,
-  `.claude/`, `CLAUDE.md`, `AGENTS.md`, `scripts/plan_gate.py`, `scripts/review_comment.py`). It is still
-  reviewed, and the reviewer checks that it really is trivial.
+  `.claude/`, `CLAUDE.md`, `AGENTS.md`, `scripts/plan_gate.py`, `scripts/review_comment.py`, and agent instruction
+  files such as a `CLAUDE.md` in any folder). It is still reviewed, and the reviewer checks that it really is
+  trivial.
+
+A plan that changes one of the checks names it by its full path under "What will change".
 
 Undoing a change: revert it in a pull request with a short plan of its own. The whole way of working, including
 what to do in an emergency, is in [docs/changes.md](../docs/changes.md).

@@ -28,8 +28,10 @@ PLAN_NAME = re.compile(r"^plans/[A-Za-z0-9][A-Za-z0-9._-]*\.md$")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 TRIVIAL_LABEL = "trivial"
 TRIVIAL_MAX_LINES = 30
-# The checks themselves. Never trivial, and a plan that changes them has to name them.
+# The checks themselves. Never trivial, and a plan that changes them has to name them by path.
 PROTECTED = (".github/", ".claude/", "CLAUDE.md", "AGENTS.md", "scripts/plan_gate.py", "scripts/review_comment.py")
+# Agents read these in any folder, so a pull request could leave instructions for its own reviewer in one
+AGENT_FILES = {"CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"}
 REQUIRED_SECTIONS = ("Request", "What will change", "What would make this wrong", "How we will check it",
                      "How to undo it")
 APPROVED = {"approved", "done"}
@@ -61,7 +63,14 @@ def is_plan(path: str) -> bool:
 
 
 def is_protected(path: str) -> bool:
+    if path.rsplit("/", 1)[-1] in AGENT_FILES or "/.claude/" in f"/{path}":
+        return True
     return any(path == p or (p.endswith("/") and path.startswith(p)) for p in PROTECTED)
+
+
+def names(text: str, path: str) -> bool:
+    """Whether text names this path as a whole, so CLAUDE.md is not named by glue/CLAUDE.md."""
+    return re.search(rf"(?<![\w./-]){re.escape(path)}(?![\w/-])", text) is not None
 
 
 def parse_plan(text: str) -> tuple[dict[str, str], dict[str, str]]:
@@ -116,9 +125,9 @@ def plan_problems(path: str, text: str, protected_changed: list[str], status_on_
             problems.append(f"{path}: the section \"## {title}\" is missing or empty.")
     will_change = sections.get("what will change", "")
     for changed in protected_changed:
-        if changed not in will_change and changed.rsplit("/", 1)[-1] not in will_change:
-            problems.append(f"{path}: this pull request changes {changed}, one of the checks; name it by its path "
-                            "or file name under \"What will change\".")
+        if not names(will_change, changed):
+            problems.append(f"{path}: this pull request changes {changed}, one of the checks; name it by its full "
+                            "path under \"What will change\".")
     return problems
 
 

@@ -12,7 +12,7 @@ approved_on:             # yyyy-mm-dd
 ## What will change
 
 <!-- One line per file or area: what it will do differently. If the change touches any of the checks (listed in
-CLAUDE.md), write each such file's path here: the plan check looks for it in this section, outside comments. -->
+CLAUDE.md), write each such file's full path here: the plan check looks for it in this section, outside comments. -->
 
 ## What would make this wrong
 

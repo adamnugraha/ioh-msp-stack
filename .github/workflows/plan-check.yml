@@ -20,6 +20,10 @@ concurrency:
   group: plan-check-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   plan:
     name: plan check

@@ -61,6 +61,19 @@ reviewer check on every pull request."
 Revert the merge, in a pull request with a short plan of its own (docs/changes.md, "Undoing a change"). Nothing
 else changes: no setting, image or data. If branch protection was turned on for the new checks, turn it off first.
 
+## Changes after approval
+
+The scope is what Adam approved. Two rounds of review by a fresh reviewer changed how it is built:
+
+- Round 1 (4 high, 4 medium, 1 low, all fixed): a plan counts only for the pull request that adds or approves
+  it; checks are named by path in "What will change", outside comments; binary files are never trivial; odd file
+  names are refused; the review no longer depends on the trivial label; nothing from the pull request runs in the
+  jobs that decide and post the review; how to undo a change is written down.
+- Round 2 (2 high, 1 medium): the test steps use pipefail, so a failing test fails the check; the reviewer's
+  inputs sit outside the checkout, links are removed, and Claude can only read files there, with the other tools
+  removed and a guard that never posts a review containing a secret; agent instruction files in any folder count
+  as checks.
+
 ## Out of scope
 
 - Making the checks binding (branch protection on `main`) and adding the Claude secret: the owner's settings.

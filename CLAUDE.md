@@ -26,8 +26,9 @@ allows that for 30 changed lines or fewer, no binary files, and none of the chec
 
 If you were asked to review a change, follow `.claude/agents/reviewer.md` instead of the steps above.
 
-**Never edit a check to make it pass.** The checks are `.github/workflows/`, `.claude/`, `CLAUDE.md`,
-`AGENTS.md`, `scripts/plan_gate.py` and `scripts/review_comment.py`. A plan that changes them names them.
+**Never edit a check to make it pass.** The checks are `.github/`, `.claude/`, `CLAUDE.md`, `AGENTS.md`,
+`scripts/plan_gate.py`, `scripts/review_comment.py`, and any `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` or
+`.claude/` folder elsewhere. A plan that changes one names it by its full path under "What will change".
 
 ## What matters most here
 

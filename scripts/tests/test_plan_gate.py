@@ -179,16 +179,34 @@ def test_a_plan_that_changes_the_checks_has_to_name_them():
     silent = gate.decide([workflow, plan_change()], [], {PLAN_PATH: PLAN})
     assert not silent.ok
     assert ".github/workflows/review.yml" in silent.problems[0]
-    for mention in (".github/workflows/review.yml", "review.yml gets a new step"):
+    for mention in (".github/workflows/review.yml gets a step", "`.github/workflows/review.yml` (changed)"):
         assert gate.decide([workflow, plan_change()], [], {PLAN_PATH: with_change_line(PLAN, mention)}).ok
-    assert not gate.decide([workflow, plan_change()], [], {PLAN_PATH: with_change_line(PLAN, "the .github folder")}).ok
+    for vague in ("the .github folder", "review.yml gets a step"):
+        assert not gate.decide([workflow, plan_change()], [], {PLAN_PATH: with_change_line(PLAN, vague)}).ok
 
 
-def test_a_checked_script_is_named_by_its_path_or_file_name():
+def test_a_checked_script_is_named_by_its_full_path():
     script = Change("scripts/plan_gate.py", lines=5)
-    assert not gate.decide([script, plan_change()], [], {PLAN_PATH: with_change_line(PLAN, "a fix in scripts/")}).ok
-    named = with_change_line(PLAN, "plan_gate.py reads labels")
+    for vague in ("a fix in scripts/", "plan_gate.py reads labels"):
+        assert not gate.decide([script, plan_change()], [], {PLAN_PATH: with_change_line(PLAN, vague)}).ok
+    named = with_change_line(PLAN, "scripts/plan_gate.py reads labels")
     assert gate.decide([script, plan_change()], [], {PLAN_PATH: named}).ok
+
+
+@pytest.mark.parametrize("path", ["ansible/CLAUDE.md", "glue/CLAUDE.local.md", "lab/AGENTS.md",
+                                  "glue/.claude/skills/x/SKILL.md"])
+def test_agent_instructions_in_any_folder_are_checks(path):
+    assert gate.is_protected(path)
+    assert not gate.decide([Change(path, lines=2)], ["trivial"], {}).ok
+    top_level_only = with_change_line(PLAN, "CLAUDE.md and AGENTS.md get a line")
+    assert not gate.decide([Change(path, lines=2), plan_change()], [], {PLAN_PATH: top_level_only}).ok
+    assert gate.decide([Change(path, lines=2), plan_change()], [], {PLAN_PATH: with_change_line(PLAN, path)}).ok
+
+
+def test_a_nested_name_does_not_name_the_top_level_file():
+    assert gate.names("- ansible/CLAUDE.md, new", "ansible/CLAUDE.md")
+    assert not gate.names("- ansible/CLAUDE.md, new", "CLAUDE.md")
+    assert gate.names("- `CLAUDE.md` gets a rule.", "CLAUDE.md")
 
 
 def test_the_template_hint_names_no_check():

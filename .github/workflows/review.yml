@@ -3,9 +3,9 @@
 # Three jobs, so that nothing from the pull request runs where the review is decided:
 #   unit tests        runs the pull request's code and tests, and hands the last lines of their output on.
 #   review by Claude  reads the plan, the change and that output. Nothing from the pull request runs in this job,
-#                     its token can only read, and Claude may only Read, Grep and Glob. .claude/agents/reviewer.md
-#                     and CLAUDE.md come from main (the Claude action restores them), so a change cannot soften
-#                     its own review.
+#                     its token can only read, and Claude can only read files: in the checkout (with links removed)
+#                     and in a review folder outside it. .claude/agents/reviewer.md and CLAUDE.md come from main
+#                     (the Claude action restores them), so a change cannot soften its own review.
 #   review result     takes main's scripts/review_comment.py, posts one comment per round, and fails on a
 #                     critical or high finding.
 # Every pull request that changes anything outside plans/ is reviewed, labelled trivial or not, so a label cannot
@@ -31,6 +31,11 @@ permissions:
 concurrency:
   group: review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
+
+# "shell: bash" runs every step with pipefail; GitHub's default bash does not, so "pytest | tee" would pass
+defaults:
+  run:
+    shell: bash
 
 jobs:
   tests:
@@ -136,11 +141,15 @@ jobs:
           TESTS_LOG: ${{ needs.tests.outputs.log }}
         run: |
           set -euo pipefail
-          mkdir -p .review
-          git diff --no-ext-diff --no-textconv --stat --patch "${BASE_SHA}...${HEAD_SHA}" > .review/change.diff
-          git log --no-ext-diff --format='%h %s%n%n%b' "${BASE_SHA}..${HEAD_SHA}" > .review/commits.txt
-          { echo "The unit tests job ended with: ${TESTS_RESULT}"; echo; printf '%s\n' "$TESTS_LOG"; } > .review/tests.txt
-          wc -l .review/*
+          # Outside the checkout, in a fresh folder: the pull request cannot plant links where these are written
+          dir="${RUNNER_TEMP}/review"
+          rm -rf "$dir" && mkdir "$dir"
+          git diff --no-ext-diff --no-textconv --stat --patch "${BASE_SHA}...${HEAD_SHA}" > "$dir/change.diff"
+          git log --no-ext-diff --format='%h %s%n%n%b' "${BASE_SHA}..${HEAD_SHA}" > "$dir/commits.txt"
+          { echo "The unit tests job ended with: ${TESTS_RESULT}"; echo; printf '%s\n' "$TESTS_LOG"; } > "$dir/tests.txt"
+          wc -l "$dir"/*
+          # Links in the checkout could lead the reviewer's reads outside it; the diff still shows any link added
+          find . -type l -not -path './.git/*' -print -delete
 
       - name: Review
         id: review
@@ -150,6 +159,8 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ github.token }}
+          # Reads outside the checkout and the review folder are refused, as defence in depth
+          settings: '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'
           prompt: |
             Review pull request #${{ github.event.pull_request.number }} of ${{ github.repository }}. Its head is checked out.
 
@@ -159,17 +170,21 @@ jobs:
             You are given only:
             - the plan this pull request adds or changes: ${{ steps.kind.outputs.plans || 'none listed' }}
             - the pull request's title, for a change with no plan: ${{ toJSON(github.event.pull_request.title) }}
-            - the change: .review/change.diff, and its commits: .review/commits.txt
-            - the unit test output: .review/tests.txt
+            - the change: ${{ runner.temp }}/review/change.diff, and its commits: ${{ runner.temp }}/review/commits.txt
+            - the unit test output: ${{ runner.temp }}/review/tests.txt
             - the repository's files at the pull request's head
 
-            You can only read files. Return the review as the structured output.
-          # permission-mode default makes the allow list strict: anything outside it is denied. (The action's own
-          # default, auto mode, lets a safety review pass other calls, edits included.)
+            If change.diff is empty or missing while the pull request changes files, report that as a critical
+            finding. You can only read files. Return the review as the structured output.
+          # dontAsk denies every call that would need approval: what is left is reading files in the checkout and the
+          # review folder. No allow rules on purpose, since a bare "Read" rule would allow reads anywhere. The deny
+          # list removes the other tools entirely. (The action's own default, auto mode, would let a safety review
+          # pass other calls.)
           claude_args: |
             --max-turns 60
-            --permission-mode default
-            --allowedTools "Read,Grep,Glob"
+            --permission-mode dontAsk
+            --disallowedTools "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent"
+            --add-dir ${{ runner.temp }}/review
             ${{ vars.REVIEW_MODEL != '' && format('--model {0}', vars.REVIEW_MODEL) || '' }}
             --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["PASS","FINDINGS"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"where":{"type":"string"},"severity":{"type":"string","enum":["critical","high","medium","low"]},"problem":{"type":"string"},"fix":{"type":"string"}},"required":["where","severity","problem","fix"]}},"checks":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"criterion":{"type":"string"},"result":{"type":"string","enum":["PASS","FAIL","CANNOT VERIFY"]},"detail":{"type":"string"}},"required":["id","criterion","result","detail"]}}},"required":["verdict","summary","findings","checks"]}'
 
@@ -198,8 +213,17 @@ jobs:
           REVIEW: ${{ needs.review.outputs.result }}
           PLANS: ${{ needs.review.outputs.plans }}
           GH_TOKEN: ${{ github.token }}
+          CLAUDE_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           set -euo pipefail
+          # Last line of defence: never post a review that contains one of the Claude secrets
+          for secret in "$CLAUDE_TOKEN" "$API_KEY"; do
+            if [ -n "$secret" ] && grep -qF -- "$secret" <<< "$REVIEW"; then
+              echo "::error title=Review::The review contains a Claude secret, so it was not posted. Replace the secret."
+              exit 1
+            fi
+          done
           if [ ! -f scripts/review_comment.py ]; then
             # Only for the pull request that adds the script, before main has it
             git fetch --no-tags --quiet --depth 1 origin "$HEAD_SHA"
