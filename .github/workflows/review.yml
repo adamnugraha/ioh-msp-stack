@@ -144,8 +144,11 @@ jobs:
 
             You can read files and run git diff, git log and git show, nothing else. Return the review as the
             structured output. Do not try to post comments or change files.
+          # permission-mode default: the allow list is strict, and anything outside it is denied (the action's own
+          # default, auto mode, would let a safety review pass other calls, edits included)
           claude_args: |
             --max-turns 60
+            --permission-mode default
             --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
             ${{ vars.REVIEW_MODEL != '' && format('--model {0}', vars.REVIEW_MODEL) || '' }}
             --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["PASS","FINDINGS"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"where":{"type":"string"},"severity":{"type":"string","enum":["critical","high","medium","low"]},"problem":{"type":"string"},"fix":{"type":"string"}},"required":["where","severity","problem","fix"]}},"checks":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"criterion":{"type":"string"},"result":{"type":"string","enum":["PASS","FAIL","CANNOT VERIFY"]},"detail":{"type":"string"}},"required":["id","criterion","result","detail"]}}},"required":["verdict","summary","findings","checks"]}'
