@@ -287,12 +287,15 @@ cd glue/console-ui && npm ci && npm run dev:demo      # the preview at http://lo
 
 Every push builds both images, scans them with Trivy and pushes them from `main`
 ([images.yml](.github/workflows/images.yml)); the path test templates are tested against a real Zabbix 7.0
-([zabbix-templates.yml](.github/workflows/zabbix-templates.yml)).
+([zabbix-templates.yml](.github/workflows/zabbix-templates.yml)). Every pull request needs a plan the owner
+approved, runs the unit tests and gets a review from Claude that never saw the work: see
+[How changes are made](docs/changes.md).
 
 ## More
 
 - [Known issues found during testing](docs/known-issues.md): 23 behaviours of the tools that the kit works around,
   or that you need to know about when you run it.
 - [Upgrading](docs/upgrading.md) from any earlier kit version.
+- [How changes are made](docs/changes.md): plans, the checks on every pull request, and how to turn on the review.
 - The full guide, "IOH open-source managed services platform", and the interactive install guide "IOH MSP Platform
   Install" come with the kit.
